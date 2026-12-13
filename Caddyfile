@@ -1,0 +1,12 @@
+# Round-robin with no stickiness, like Cloud Run: any instance may get any chunk.
+:8080 {
+	reverse_proxy proxy1:8081 proxy2:8081 {
+		lb_policy round_robin
+		# Don't retry failed requests here; the CS2 sender retries, as in production.
+		lb_try_duration 0
+		health_uri /readyz
+		health_interval 1s
+		health_timeout 1s
+		fail_duration 5s
+	}
+}

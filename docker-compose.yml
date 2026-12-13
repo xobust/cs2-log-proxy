@@ -1,0 +1,61 @@
+x-proxy: &proxy
+  build: .
+  restart: "no"
+  environment: &proxy-env
+    DATABASE_URL: postgres://cs2:cs2@postgres:5432/cs2?sslmode=disable
+    ALLOWED_UNIQUE_TOKENS: sim-secret
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: cs2
+      POSTGRES_PASSWORD: cs2
+      POSTGRES_DB: cs2
+    # Detect dead clients quickly so a killed leader's advisory lock is freed.
+    command: ["postgres", "-c", "tcp_keepalives_idle=10", "-c", "tcp_keepalives_interval=5", "-c", "tcp_keepalives_count=3"]
+    ports: ["${PG_PORT:-5432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "cs2"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  proxy1:
+    <<: *proxy
+    environment:
+      <<: *proxy-env
+      INSTANCE_ID: proxy1
+
+  proxy2:
+    <<: *proxy
+    environment:
+      <<: *proxy-env
+      INSTANCE_ID: proxy2
+
+  lb:
+    image: caddy:2-alpine
+    ports: ["${LB_PORT:-8088}:8080"]
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro]
+    depends_on: [proxy1, proxy2]
+
+  mockreceiver:
+    build: .
+    entrypoint: ["/app/mockreceiver"]
+    command: ["-fail-rate", "0.05"]
+    ports: ["9090:9090"]
+
+  sim:
+    build: .
+    profiles: ["tools"]
+    entrypoint: ["/app/cs2sim"]
+    working_dir: /out
+    user: root
+    volumes: ["./sim-out:/out"]
+
+volumes:
+  pgdata:
