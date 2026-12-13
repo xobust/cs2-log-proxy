@@ -1,4 +1,4 @@
-import { Gauge, ScrollText, Send } from 'lucide-react'
+import { Gauge, ScrollText, Send, Server } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
@@ -10,7 +10,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
-import { prettyMap } from '@/lib/format'
+import { gameTitle } from '@/lib/format'
 import { useLogs } from '@/lib/hooks'
 
 export function CommandMenu() {
@@ -35,9 +35,9 @@ export function CommandMenu() {
   }
 
   return (
-    <CommandDialog open={open} onOpenChange={setOpen} title="Search" description="Jump to a page or log">
+    <CommandDialog open={open} onOpenChange={setOpen} title="Search" description="Jump to a page or game">
       <Command>
-        <CommandInput placeholder="Search pages, maps, teams, servers…" />
+        <CommandInput placeholder="Search pages, games, maps, teams, servers…" />
         <CommandList>
           <CommandEmpty>No results.</CommandEmpty>
           <CommandGroup heading="Pages">
@@ -45,21 +45,24 @@ export function CommandMenu() {
               <Gauge /> Overview
             </CommandItem>
             <CommandItem onSelect={() => go('/logs')}>
-              <ScrollText /> Logs
+              <ScrollText /> Games
+            </CommandItem>
+            <CommandItem onSelect={() => go('/servers')}>
+              <Server /> Servers
             </CommandItem>
             <CommandItem onSelect={() => go('/receivers')}>
               <Send /> Receivers
             </CommandItem>
           </CommandGroup>
-          <CommandGroup heading="Recent logs">
+          <CommandGroup heading="Recent games">
             {logs.slice(0, 50).map((l) => (
               <CommandItem
                 key={l.id}
-                value={`${l.id} ${l.game_map} ${l.team_ct} ${l.team_t} ${l.server_token} ${l.server_addr}`}
+                value={`${l.id} ${l.name} ${l.game_map} ${l.team_ct} ${l.team_t} ${l.server_name} ${l.server_addr}`}
                 onSelect={() => go(`/logs/${l.id}`)}
               >
                 <ScrollText />
-                <span className="font-medium">{prettyMap(l.game_map)}</span>
+                <span className="font-medium">{gameTitle(l)}</span>
                 <span className="text-muted-foreground">
                   {l.team_ct || 'CT'} {l.score_ct}:{l.score_t} {l.team_t || 'T'}
                 </span>

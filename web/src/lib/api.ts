@@ -1,6 +1,9 @@
 export interface LogSummary {
   id: number
-  server_token: string
+  name: string
+  server_id: number
+  server_name: string
+  instance_token: string
   game_map: string
   server_addr: string
   steam_id: string
@@ -18,13 +21,18 @@ export interface LogSummary {
   last_activity: string
 }
 
+export type ReceiverMode = 'all' | 'servers' | 'manual'
+
 export interface Receiver {
   id: number
   name: string
   url: string
   delay_seconds: number
   enabled: boolean
+  mode: ReceiverMode
+  server_ids: number[]
   created_at: string
+  manual_logs: number
   pending_logs: number
   lag_bytes: number
   last_error: string
@@ -36,6 +44,40 @@ export interface ReceiverInput {
   url: string
   delay_seconds: number
   enabled: boolean
+  mode: ReceiverMode
+  server_ids: number[]
+}
+
+export const receiverInput = (r: Receiver): ReceiverInput => ({
+  name: r.name,
+  url: r.url,
+  delay_seconds: r.delay_seconds,
+  enabled: r.enabled,
+  mode: r.mode,
+  server_ids: r.server_ids,
+})
+
+export interface Server {
+  id: number
+  unique_token: string
+  name: string
+  auto_added: boolean
+  created_at: string
+  last_seen: string | null
+  server_addr: string
+  log_count: number
+}
+
+/** A receiver's relation to one game. */
+export interface LogReceiver {
+  receiver_id: number
+  name: string
+  enabled: boolean
+  mode: ReceiverMode
+  auto: boolean
+  manual: boolean
+  position: number | null
+  last_error: string
 }
 
 export interface Stats {
@@ -67,6 +109,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   logs: () => request<LogSummary[]>('/api/v1/logs?limit=500'),
   log: (id: number) => request<LogSummary>(`/api/v1/logs/${id}`),
+  renameLog: (id: number, name: string) =>
+    request<LogSummary>(`/api/v1/logs/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  logReceivers: (id: number) => request<LogReceiver[]>(`/api/v1/logs/${id}/receivers`),
+  addLogToReceiver: (receiverId: number, logId: number) =>
+    request<unknown>(`/api/v1/receivers/${receiverId}/logs/${logId}`, { method: 'PUT' }),
+  removeLogFromReceiver: (receiverId: number, logId: number) =>
+    request<unknown>(`/api/v1/receivers/${receiverId}/logs/${logId}`, { method: 'DELETE' }),
+  servers: () => request<Server[]>('/api/v1/servers'),
+  createServer: (s: { unique_token: string; name: string }) =>
+    request<Server>('/api/v1/servers', { method: 'POST', body: JSON.stringify(s) }),
+  renameServer: (id: number, name: string) =>
+    request<Server>(`/api/v1/servers/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),
+  deleteServer: (id: number) => request<unknown>(`/api/v1/servers/${id}`, { method: 'DELETE' }),
   stats: () => request<Stats>('/api/v1/stats'),
   receivers: () => request<Receiver[]>('/api/v1/receivers'),
   createReceiver: (r: ReceiverInput) =>

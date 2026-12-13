@@ -14,6 +14,7 @@ import { LogDetailPage } from '@/pages/log-detail'
 import { LogsPage } from '@/pages/logs'
 import { OverviewPage } from '@/pages/overview'
 import { ReceiversPage } from '@/pages/receivers'
+import { ServersPage } from '@/pages/servers'
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -21,8 +22,9 @@ const queryClient = new QueryClient({
 
 function title(pathname: string): string {
   if (pathname === '/') return 'Overview'
-  if (pathname.startsWith('/logs/')) return 'Log'
-  if (pathname.startsWith('/logs')) return 'Logs'
+  if (pathname.startsWith('/logs/')) return 'Game'
+  if (pathname.startsWith('/logs')) return 'Games'
+  if (pathname.startsWith('/servers')) return 'Servers'
   if (pathname.startsWith('/receivers')) return 'Receivers'
   return 'Not found'
 }
@@ -47,6 +49,7 @@ function Shell() {
             <Route path="/" element={<OverviewPage />} />
             <Route path="/logs" element={<LogsPage />} />
             <Route path="/logs/:id" element={<LogDetailPage />} />
+            <Route path="/servers" element={<ServersPage />} />
             <Route path="/receivers" element={<ReceiversPage />} />
             <Route path="*" element={<p className="text-muted-foreground">Page not found.</p>} />
           </Routes>

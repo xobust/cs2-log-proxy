@@ -8,9 +8,9 @@ import {
   type SortingState,
   useReactTable,
 } from '@tanstack/react-table'
-import { ArrowDown, ArrowUp, ArrowUpDown, Search } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -18,7 +18,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { LogSummary } from '@/lib/api'
-import { formatBytes, isLive, prettyMap, timeAgo } from '@/lib/format'
+import { formatBytes, gameTitle, isLive, prettyMap, serverLabel, timeAgo } from '@/lib/format'
 import { useLogs, useNow } from '@/lib/hooks'
 
 function SortHeader({ label, column }: { label: string; column: { getIsSorted: () => false | 'asc' | 'desc'; toggleSorting: (desc?: boolean) => void } }) {
@@ -35,7 +35,12 @@ function SortHeader({ label, column }: { label: string; column: { getIsSorted: (
 export function LogsPage() {
   const now = useNow()
   const navigate = useNavigate()
-  const { data = [], isLoading, error } = useLogs()
+  const { data: all = [], isLoading, error } = useLogs()
+  const [params, setParams] = useSearchParams()
+  const serverFilter = Number(params.get('server')) || null
+  const data = useMemo(() => (serverFilter ? all.filter((l) => l.server_id === serverFilter) : all), [all, serverFilter])
+  const filterServerName = serverFilter ? serverLabel(all.find((l) => l.server_id === serverFilter) ?? { server_addr: '' }) : ''
+
   const [sorting, setSorting] = useState<SortingState>([{ id: 'last_activity', desc: true }])
   const [filter, setFilter] = useState('')
 
@@ -55,9 +60,16 @@ export function LogsPage() {
           ),
       },
       {
-        accessorKey: 'game_map',
-        header: ({ column }) => <SortHeader label="Map" column={column} />,
-        cell: ({ row }) => <span className="font-medium">{prettyMap(row.original.game_map)}</span>,
+        id: 'game',
+        accessorFn: (l) => `${l.name} ${l.game_map}`,
+        header: ({ column }) => <SortHeader label="Game" column={column} />,
+        sortingFn: (a, b) => gameTitle(a.original).localeCompare(gameTitle(b.original)),
+        cell: ({ row }) => (
+          <div className="flex flex-col">
+            <span className="font-medium">{gameTitle(row.original)}</span>
+            {row.original.name && <span className="text-xs text-muted-foreground">{prettyMap(row.original.game_map)}</span>}
+          </div>
+        ),
       },
       {
         id: 'match',
@@ -79,11 +91,11 @@ export function LogsPage() {
       {
         id: 'server',
         header: 'Server',
-        accessorFn: (l) => `${l.server_addr} ${l.server_token}`,
+        accessorFn: (l) => `${l.server_name} ${l.server_addr}`,
         cell: ({ row }) => (
           <div className="flex flex-col">
-            <span className="font-mono text-xs">{row.original.server_addr || '—'}</span>
-            <span className="font-mono text-xs text-muted-foreground">{row.original.server_token.slice(0, 12)}</span>
+            <span className={row.original.server_name ? 'font-medium' : 'font-mono text-xs'}>{serverLabel(row.original)}</span>
+            {row.original.server_name && <span className="font-mono text-xs text-muted-foreground">{row.original.server_addr}</span>}
           </div>
         ),
       },
@@ -137,10 +149,18 @@ export function LogsPage() {
           <InputGroupAddon>
             <Search />
           </InputGroupAddon>
-          <InputGroupInput placeholder="Filter by map, team or server…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <InputGroupInput placeholder="Filter by name, map, team or server…" value={filter} onChange={(e) => setFilter(e.target.value)} />
         </InputGroup>
+        {serverFilter && (
+          <Badge variant="secondary" className="h-7 gap-1 pr-1">
+            Server: {filterServerName}
+            <Button variant="ghost" size="icon" className="size-5" aria-label="Show all servers" onClick={() => setParams({})}>
+              <X />
+            </Button>
+          </Badge>
+        )}
         <span className="ml-auto text-sm text-muted-foreground">
-          {table.getFilteredRowModel().rows.length} logs
+          {table.getFilteredRowModel().rows.length} games
         </span>
       </div>
 
@@ -169,14 +189,14 @@ export function LogsPage() {
             {error && (
               <TableRow>
                 <TableCell colSpan={columns.length} className="py-10 text-center text-destructive">
-                  Could not load logs: {error.message}
+                  Could not load games: {error.message}
                 </TableCell>
               </TableRow>
             )}
             {!isLoading && !error && table.getRowModel().rows.length === 0 && (
               <TableRow>
                 <TableCell colSpan={columns.length} className="py-10 text-center text-muted-foreground">
-                  {filter ? 'No logs match the filter.' : 'No logs yet. Point a CS2 server or the simulator at /ingest.'}
+                  {filter ? 'No games match the filter.' : 'No games yet. Point a CS2 server or the simulator at /ingest.'}
                 </TableCell>
               </TableRow>
             )}

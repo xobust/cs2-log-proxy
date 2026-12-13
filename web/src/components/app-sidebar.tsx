@@ -1,4 +1,4 @@
-import { Activity, Gauge, ScrollText, Send } from 'lucide-react'
+import { Activity, Gauge, ScrollText, Send, Server } from 'lucide-react'
 import { NavLink, useLocation } from 'react-router'
 import {
   Sidebar,
@@ -16,7 +16,8 @@ import {
 
 const nav = [
   { to: '/', label: 'Overview', icon: Gauge, end: true },
-  { to: '/logs', label: 'Logs', icon: ScrollText, end: false },
+  { to: '/logs', label: 'Games', icon: ScrollText, end: false },
+  { to: '/servers', label: 'Servers', icon: Server, end: false },
   { to: '/receivers', label: 'Receivers', icon: Send, end: false },
 ]
 

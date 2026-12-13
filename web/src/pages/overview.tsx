@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/lib/api'
-import { formatBytes, isLive, prettyMap, timeAgo } from '@/lib/format'
+import { formatBytes, gameTitle, isLive, prettyMap, timeAgo } from '@/lib/format'
 import { useLogs, useNow } from '@/lib/hooks'
 import { ReceiverStatusBadge } from './receivers'
 
@@ -59,7 +59,7 @@ export function OverviewPage() {
             <CardDescription>Updated in real time over the websocket</CardDescription>
             <CardAction>
               <Link to="/logs" className="text-sm text-muted-foreground hover:text-foreground">
-                All logs →
+                All games →
               </Link>
             </CardAction>
           </CardHeader>
@@ -74,7 +74,7 @@ export function OverviewPage() {
                   <li key={l.id}>
                     <Link to={`/logs/${l.id}`} className="-mx-2 flex items-center gap-3 rounded-md px-2 py-2.5 hover:bg-muted/50">
                       <span className="size-2 shrink-0 rounded-full bg-emerald-500" aria-hidden />
-                      <span className="w-20 shrink-0 font-medium">{prettyMap(l.game_map)}</span>
+                      <span className="w-32 shrink-0 truncate font-medium" title={l.name ? `${l.name} · ${prettyMap(l.game_map)}` : undefined}>{gameTitle(l)}</span>
                       <span className="min-w-0 flex-1 truncate text-sm">
                         <span className="text-sky-600 dark:text-sky-400">{l.team_ct || 'CT'}</span>
                         <span className="mx-2 font-mono font-semibold tabular-nums">

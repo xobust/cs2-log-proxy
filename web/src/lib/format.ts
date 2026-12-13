@@ -32,3 +32,13 @@ export function prettyMap(map: string): string {
   const name = map.replace(/^(de|cs|ar|dz)_/, '')
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
+
+/** A game's display title: its name, or the map. */
+export function gameTitle(l: { name: string; game_map: string }): string {
+  return l.name || prettyMap(l.game_map)
+}
+
+/** A server's display name: its name, or its address, or its token. */
+export function serverLabel(s: { name?: string; server_name?: string; server_addr: string; unique_token?: string }): string {
+  return s.name || s.server_name || s.server_addr || s.unique_token || 'unnamed server'
+}

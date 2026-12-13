@@ -1,15 +1,18 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDownToLine, ChevronLeft, Download, Pause, Search } from 'lucide-react'
+import { ArrowDownToLine, ChevronLeft, Download, Pause, Pencil, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
+import { toast } from 'sonner'
+import { GameReceivers } from '@/components/game-receivers'
+import { RenameDialog } from '@/components/rename-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, rawLogUrl, type LogSummary } from '@/lib/api'
-import { formatBytes, isLive, prettyMap, timeAgo } from '@/lib/format'
+import { formatBytes, gameTitle, isLive, prettyMap, serverLabel, timeAgo } from '@/lib/format'
 import { useNow } from '@/lib/hooks'
 import { useLiveStatus, useLiveTopic } from '@/lib/live'
 import { cn } from '@/lib/utils'
@@ -78,8 +81,10 @@ function useLiveLog(id: number) {
     [catchUp],
   )
 
+  const qc = useQueryClient()
   useLiveTopic<ChunkEvent | LogSummary>(`log:${id}`, (msg) => {
     if (msg.event === 'chunk') apply(msg.data as ChunkEvent)
+    if (msg.event === 'log_updated') qc.setQueryData(['log', id], msg.data as LogSummary)
   })
 
   useEffect(() => {
@@ -136,6 +141,17 @@ export function LogDetailPage() {
   const [query, setQuery] = useState('')
   const [follow, setFollow] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const qc = useQueryClient()
+  const [renaming, setRenaming] = useState(false)
+  const rename = useMutation({
+    mutationFn: (name: string) => api.renameLog(id, name),
+    onSuccess: (l) => {
+      qc.setQueryData(['log', id], l)
+      qc.invalidateQueries({ queryKey: ['logs'] })
+      setRenaming(false)
+    },
+    onError: (e) => toast.error(e.message),
+  })
 
   const lines = useMemo(() => {
     const all = text.split('\n')
@@ -173,7 +189,7 @@ export function LogDetailPage() {
     <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4">
       <div>
         <Button variant="ghost" size="sm" className="-ml-2.5" render={<Link to="/logs" />}>
-          <ChevronLeft /> Logs
+          <ChevronLeft /> Games
         </Button>
       </div>
 
@@ -183,7 +199,10 @@ export function LogDetailPage() {
             <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
               <div>
                 <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-semibold">{prettyMap(l.game_map)}</h2>
+                  <h2 className="text-lg font-semibold">{gameTitle(l)}</h2>
+                  <Button variant="ghost" size="icon" className="size-7" aria-label="Rename game" onClick={() => setRenaming(true)}>
+                    <Pencil className="size-3.5" />
+                  </Button>
                   {live ? (
                     <Badge variant="outline" className="gap-1.5 text-emerald-600 dark:text-emerald-400">
                       <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" /> Live
@@ -193,8 +212,13 @@ export function LogDetailPage() {
                   )}
                   {l.game_state && l.game_state !== 'live' && <Badge variant="outline">{l.game_state}</Badge>}
                 </div>
-                <p className="font-mono text-xs text-muted-foreground">
-                  #{l.id} · {l.server_addr} · {l.server_token}
+                <p className="text-xs text-muted-foreground">
+                  #{l.id}
+                  {l.name && ` · ${prettyMap(l.game_map)}`} ·{' '}
+                  <Link to={`/logs?server=${l.server_id}`} className="underline-offset-4 hover:text-foreground hover:underline">
+                    {serverLabel(l)}
+                  </Link>
+                  {l.server_name && <span className="font-mono"> · {l.server_addr}</span>}
                 </p>
               </div>
               <div className="flex items-center gap-3 text-xl font-semibold">
@@ -247,6 +271,7 @@ export function LogDetailPage() {
                 <Pause /> Paused · jump to end
               </Button>
             )}
+            {l && <GameReceivers log={l} />}
             <Button variant="outline" size="sm" render={<a href={rawLogUrl(id)} />}>
               <Download /> Raw
             </Button>
@@ -286,6 +311,17 @@ export function LogDetailPage() {
           )}
         </CardContent>
       </Card>
+
+      <RenameDialog
+        open={renaming}
+        onOpenChange={setRenaming}
+        title="Name this game"
+        description="Leave empty to show the map name."
+        current={l?.name ?? ''}
+        placeholder={l ? `${l.team_ct || 'CT'} vs ${l.team_t || 'T'}, ${prettyMap(l.game_map)}` : ''}
+        pending={rename.isPending}
+        onSave={(name) => rename.mutate(name)}
+      />
     </div>
   )
 }
