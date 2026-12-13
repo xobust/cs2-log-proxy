@@ -1,0 +1,51 @@
+version: "3"
+
+vars:
+  DB_URL: '{{.DB_URL | default "postgres://cs2:cs2@localhost:5432/cs2?sslmode=disable"}}'
+
+tasks:
+  db:
+    desc: Start Postgres only
+    cmd: docker compose up -d --wait postgres
+
+  dev:
+    desc: Run one proxy locally against the compose Postgres
+    deps: [db]
+    env:
+      DATABASE_URL: "{{.DB_URL}}"
+    cmd: go run ./cmd/proxy
+
+  web:
+    desc: Run the Vite dev server (proxies the API to :8081)
+    dir: web
+    cmd: npm run dev
+
+  test:
+    desc: Unit and Postgres integration tests with the race detector, plus the web build
+    deps: [db]
+    env:
+      TEST_DATABASE_URL: "{{.DB_URL}}"
+    cmds:
+      - go test -race -count=1 ./...
+      - cmd: npm run build
+        dir: web
+
+  up:
+    desc: "Full stack: Postgres, 2 proxies, load balancer (:8088), mock receiver (:9090)"
+    cmd: docker compose up -d --build --wait
+
+  down:
+    desc: Stop the stack
+    cmd: docker compose down
+
+  chaos:
+    desc: "Failover experiment: kill proxies while simulated servers send logs (args: servers match-seconds matches)"
+    cmd: scripts/chaos-test.sh {{.CLI_ARGS}}
+
+  sim:
+    desc: Send simulated logs to the stack
+    cmd: docker compose run --rm sim run -target http://lb:8080/ingest -out /out -servers 10
+
+  verify:
+    desc: Check the last simulation byte for byte against the proxy and the mock receiver
+    cmd: docker compose run --rm sim verify -manifest /out/manifest.json -proxy http://lb:8080 -receiver http://mockreceiver:9090
