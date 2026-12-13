@@ -2,45 +2,52 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// LogSummary is a log's metadata and latest game state.
+// LogSummary is a log's metadata and latest game state. A log is one game.
 type LogSummary struct {
-	ID           int64     `json:"id"`
-	ServerToken  string    `json:"server_token"`
-	GameMap      string    `json:"game_map"`
-	ServerAddr   string    `json:"server_addr"`
-	SteamID      string    `json:"steam_id"`
-	StartedAt    string    `json:"started_at"`
-	StartOffset  int64     `json:"start_offset"`
-	LastOffset   int64     `json:"last_offset"`
-	GapBytes     int64     `json:"gap_bytes"`
-	ChunkCount   int64     `json:"chunk_count"`
-	GameState    string    `json:"game_state"`
-	TeamCT       string    `json:"team_ct"`
-	TeamT        string    `json:"team_t"`
-	ScoreCT      int       `json:"score_ct"`
-	ScoreT       int       `json:"score_t"`
-	CreatedAt    time.Time `json:"created_at"`
-	LastActivity time.Time `json:"last_activity"`
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	ServerID      int64     `json:"server_id"`
+	ServerName    string    `json:"server_name"`
+	InstanceToken string    `json:"instance_token"`
+	GameMap       string    `json:"game_map"`
+	ServerAddr    string    `json:"server_addr"`
+	SteamID       string    `json:"steam_id"`
+	StartedAt     string    `json:"started_at"`
+	StartOffset   int64     `json:"start_offset"`
+	LastOffset    int64     `json:"last_offset"`
+	GapBytes      int64     `json:"gap_bytes"`
+	ChunkCount    int64     `json:"chunk_count"`
+	GameState     string    `json:"game_state"`
+	TeamCT        string    `json:"team_ct"`
+	TeamT         string    `json:"team_t"`
+	ScoreCT       int       `json:"score_ct"`
+	ScoreT        int       `json:"score_t"`
+	CreatedAt     time.Time `json:"created_at"`
+	LastActivity  time.Time `json:"last_activity"`
 }
 
-// summaryColumns selects a LogSummary from logs l joined with servers s.
-const summaryColumns = `l.id, l.server_token, l.game_map, s.server_addr, s.steam_id, l.started_at,
+// summaryColumns selects a LogSummary from logs l, instances i and servers sv.
+const summaryColumns = `l.id, l.name, l.server_id, sv.name, l.instance_token, l.game_map, i.server_addr, i.steam_id, l.started_at,
 	l.start_offset, l.last_offset, l.gap_bytes, l.chunk_count, l.game_state, l.team_ct, l.team_t,
 	l.score_ct, l.score_t, l.created_at, l.last_activity`
 
 func scanSummary(row pgx.Row) (LogSummary, error) {
 	var l LogSummary
-	err := row.Scan(&l.ID, &l.ServerToken, &l.GameMap, &l.ServerAddr, &l.SteamID, &l.StartedAt,
+	err := row.Scan(&l.ID, &l.Name, &l.ServerID, &l.ServerName, &l.InstanceToken, &l.GameMap, &l.ServerAddr, &l.SteamID, &l.StartedAt,
 		&l.StartOffset, &l.LastOffset, &l.GapBytes, &l.ChunkCount, &l.GameState, &l.TeamCT, &l.TeamT,
 		&l.ScoreCT, &l.ScoreT, &l.CreatedAt, &l.LastActivity)
 	return l, err
 }
+
+// summaryFrom joins what summaryColumns needs.
+const summaryFrom = ` FROM logs l JOIN instances i ON i.token = l.instance_token JOIN servers sv ON sv.id = l.server_id `
 
 func collectSummaries(rows pgx.Rows) ([]LogSummary, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (LogSummary, error) { return scanSummary(r) })
@@ -48,8 +55,7 @@ func collectSummaries(rows pgx.Rows) ([]LogSummary, error) {
 
 // ListLogs returns the most recently active logs.
 func (s *Store) ListLogs(ctx context.Context, limit int) ([]LogSummary, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT `+summaryColumns+`
-		FROM logs l JOIN servers s ON s.token = l.server_token
+	rows, err := s.Pool.Query(ctx, `SELECT `+summaryColumns+summaryFrom+`
 		ORDER BY l.last_activity DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -57,21 +63,52 @@ func (s *Store) ListLogs(ctx context.Context, limit int) ([]LogSummary, error) {
 	return collectSummaries(rows)
 }
 
-// ServerLogs returns a server's logs in creation order.
-func (s *Store) ServerLogs(ctx context.Context, token string) ([]LogSummary, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT `+summaryColumns+`
-		FROM logs l JOIN servers s ON s.token = l.server_token
-		WHERE l.server_token = $1 ORDER BY l.id`, token)
+// InstanceLogs returns the logs one server process (instance token) sent, in
+// creation order.
+func (s *Store) InstanceLogs(ctx context.Context, token string) ([]LogSummary, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT `+summaryColumns+summaryFrom+`
+		WHERE l.instance_token = $1 ORDER BY l.id`, token)
 	if err != nil {
 		return nil, err
 	}
 	return collectSummaries(rows)
 }
 
+// ServerLogs returns a server's logs, newest first.
+func (s *Store) ServerLogs(ctx context.Context, serverID int64, limit int) ([]LogSummary, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT `+summaryColumns+summaryFrom+`
+		WHERE l.server_id = $1 ORDER BY l.id DESC LIMIT $2`, serverID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return collectSummaries(rows)
+}
+
+// RenameLog sets a game's name and tells live clients.
+func (s *Store) RenameLog(ctx context.Context, id int64, name string) (LogSummary, error) {
+	var l LogSummary
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var err error
+		l, err = scanSummary(tx.QueryRow(ctx, `
+			UPDATE logs l SET name = $2 FROM instances i, servers sv
+			WHERE l.id = $1 AND i.token = l.instance_token AND sv.id = l.server_id
+			RETURNING `+summaryColumns, id, name))
+		if err != nil {
+			return notFound(err)
+		}
+		payload, err := json.Marshal(Event{Type: "log_renamed", Log: l})
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "SELECT pg_notify($1, $2)", EventChannel, string(payload))
+		return err
+	})
+	return l, err
+}
+
 // GetLog returns one log's summary.
 func (s *Store) GetLog(ctx context.Context, id int64) (LogSummary, error) {
-	l, err := scanSummary(s.Pool.QueryRow(ctx, `SELECT `+summaryColumns+`
-		FROM logs l JOIN servers s ON s.token = l.server_token WHERE l.id = $1`, id))
+	l, err := scanSummary(s.Pool.QueryRow(ctx, `SELECT `+summaryColumns+summaryFrom+`WHERE l.id = $1`, id))
 	return l, notFound(err)
 }
 
@@ -128,7 +165,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		SELECT
 			(SELECT count(*) FROM logs),
 			(SELECT count(*) FROM logs WHERE last_activity > now() - interval '5 minutes'),
-			(SELECT count(*) FROM servers WHERE last_seen > now() - interval '5 minutes'),
+			(SELECT count(DISTINCT server_id) FROM instances WHERE last_seen > now() - interval '5 minutes'),
 			(SELECT count(*) FROM chunks WHERE received_at > now() - interval '1 minute'),
 			(SELECT coalesce(sum(end_offset - begin_offset), 0) FROM chunks WHERE received_at > now() - interval '1 minute'),
 			(SELECT coalesce(sum(last_offset - start_offset), 0) FROM logs),

@@ -260,6 +260,9 @@ func (h *Hub) handle(ctx context.Context, ev store.Event) {
 		return
 	}
 	h.publish(Message{Topic: topic, Event: "log_updated", Data: ev.Log})
+	if ev.Type == "log_renamed" {
+		return
+	}
 	text, err := h.store.ChunkText(ctx, ev.Log.ID, ev.Begin)
 	if err != nil {
 		slog.Warn("load chunk for live view", "log", ev.Log.ID, "err", err)

@@ -148,7 +148,7 @@ func (f *Forwarder) lead(parent context.Context, conn *pgxpool.Conn) {
 				continue
 			}
 			for _, t := range tasks {
-				k := key{t.ReceiverID, t.ServerToken}
+				k := key{t.ReceiverID, t.InstanceToken}
 				f.mu.Lock()
 				busy := f.workers[k] || time.Now().Before(f.retry[k].next)
 				if !busy {
@@ -177,12 +177,12 @@ func (f *Forwarder) lead(parent context.Context, conn *pgxpool.Conn) {
 // until it is caught up (respecting the receiver's delay), a send fails, or
 // ctx ends. It always starts from the cursor stored in Postgres.
 func (f *Forwarder) drain(ctx context.Context, t store.ForwardTask) {
-	k := key{t.ReceiverID, t.ServerToken}
+	k := key{t.ReceiverID, t.InstanceToken}
 	for ctx.Err() == nil {
-		logID, pos, ok, err := f.store.NextForwardLog(ctx, t.ReceiverID, t.ServerToken)
+		logID, pos, ok, err := f.store.NextForwardLog(ctx, t.ReceiverID, t.InstanceToken)
 		if err != nil || !ok {
 			if err != nil && ctx.Err() == nil {
-				slog.Warn("find log to forward", "server", t.ServerToken, "err", err)
+				slog.Warn("find log to forward", "server", t.InstanceToken, "err", err)
 			}
 			return
 		}

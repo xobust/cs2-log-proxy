@@ -91,7 +91,7 @@ func TestConcurrentIngest(t *testing.T) {
 		wg.Wait()
 	}
 
-	logs, err := s.ServerLogs(ctx, token)
+	logs, err := s.InstanceLogs(ctx, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestNewLogSameToken(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	logs, err := s.ServerLogs(ctx, token)
+	logs, err := s.InstanceLogs(ctx, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,5 +165,152 @@ func TestCursorCompareAndSet(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("advance %v: ok=%v err=%v", step, ok, err)
 		}
+	}
+}
+
+// TestServersGroupInstances checks that instances sending the same unique
+// token (one server restarted) belong to one auto-added server, and that a
+// pre-added server is reused rather than duplicated.
+func TestServersGroupInstances(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	unique := fmt.Sprintf("u%016x", rand.Uint64())
+	pre := fmt.Sprintf("p%016x", rand.Uint64())
+
+	added, err := s.CreateServer(ctx, ServerInput{UniqueToken: pre, Name: "Pre-added"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateServer(ctx, ServerInput{UniqueToken: pre}); err != ErrConflict {
+		t.Fatalf("duplicate server: err = %v, want ErrConflict", err)
+	}
+
+	data := []byte("L line\n")
+	ingest := func(instance, uniq string) LogSummary {
+		h := headers(instance, 0, int64(len(data)))
+		h.UniqueToken = uniq
+		res, err := s.Ingest(ctx, h, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := s.GetLog(ctx, res.LogID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	a := ingest(fmt.Sprintf("test%016x", rand.Uint64()), unique)
+	b := ingest(fmt.Sprintf("test%016x", rand.Uint64()), unique)
+	c := ingest(fmt.Sprintf("test%016x", rand.Uint64()), pre)
+	if a.ServerID != b.ServerID {
+		t.Fatalf("restarted server split into servers %d and %d", a.ServerID, b.ServerID)
+	}
+	if c.ServerID != added.ID || c.ServerName != "Pre-added" {
+		t.Fatalf("pre-added server not used: got server %d %q", c.ServerID, c.ServerName)
+	}
+	srv, err := s.GetServer(ctx, a.ServerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !srv.AutoAdded || srv.LogCount != 2 {
+		t.Fatalf("auto server = %+v, want auto_added and 2 logs", srv)
+	}
+	if err := s.DeleteServer(ctx, added.ID); err != ErrConflict {
+		t.Fatalf("deleting a server with logs: err = %v, want ErrConflict", err)
+	}
+
+	renamed, err := s.RenameLog(ctx, a.ID, "Grand final")
+	if err != nil || renamed.Name != "Grand final" {
+		t.Fatalf("rename: %+v %v", renamed, err)
+	}
+}
+
+// TestReceiverModes checks which games each receiver mode forwards.
+func TestReceiverModes(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	newReceiver := func(mode string, servers ...int64) Receiver {
+		r, err := s.CreateReceiver(ctx, ReceiverInput{Name: mode, URL: "http://example.invalid", Mode: mode, ServerIDs: servers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.DeleteReceiver(ctx, r.ID) })
+		return r
+	}
+	newServer := func() Server {
+		srv, err := s.CreateServer(ctx, ServerInput{UniqueToken: fmt.Sprintf("u%016x", rand.Uint64())})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+	game := func(srv Server) LogSummary {
+		data := []byte("L line\n")
+		h := headers(fmt.Sprintf("test%016x", rand.Uint64()), 0, int64(len(data)))
+		h.UniqueToken = srv.UniqueToken
+		res, err := s.Ingest(ctx, h, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := s.GetLog(ctx, res.LogID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	wants := func(r Receiver, l LogSummary) bool {
+		_, _, ok, err := s.NextForwardLog(ctx, r.ID, l.InstanceToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+
+	chosen, other := newServer(), newServer()
+	all := newReceiver(ModeAll)
+	filtered := newReceiver(ModeServers, chosen.ID)
+	manual := newReceiver(ModeManual)
+
+	g1, g2 := game(chosen), game(other)
+	for _, c := range []struct {
+		r    Receiver
+		l    LogSummary
+		want bool
+	}{
+		{all, g1, true}, {all, g2, true},
+		{filtered, g1, true}, {filtered, g2, false},
+		{manual, g1, false}, {manual, g2, false},
+	} {
+		if got := wants(c.r, c.l); got != c.want {
+			t.Errorf("receiver %s, game on server %d: forwarded = %v, want %v", c.r.Mode, c.l.ServerID, got, c.want)
+		}
+	}
+
+	if err := s.AddLogToReceiver(ctx, manual.ID, g2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddLogToReceiver(ctx, filtered.ID, g2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !wants(manual, g2) || !wants(filtered, g2) {
+		t.Error("game added by hand is not forwarded")
+	}
+	lr, err := s.LogReceivers(ctx, g2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range lr {
+		if x.ReceiverID == manual.ID && (!x.Manual || x.Auto) {
+			t.Errorf("manual receiver status = %+v", x)
+		}
+	}
+	if err := s.RemoveLogFromReceiver(ctx, manual.ID, g2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if wants(manual, g2) {
+		t.Error("game still forwarded after removing it")
+	}
+	if err := s.AddLogToReceiver(ctx, manual.ID, 1<<60); err != ErrNotFound {
+		t.Errorf("adding a missing game: err = %v, want ErrNotFound", err)
 	}
 }

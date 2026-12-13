@@ -30,7 +30,7 @@ type Config struct {
 	Timeout       time.Duration // per-request timeout
 	LostAck       float64       // probability a successful send is treated as failed (retry with more data)
 	DrainTimeout  time.Duration // give up delivering a match's tail after this long
-	UniqueToken   string        // X-Server-Unique-Token to send
+	UniqueToken   string        // X-Server-Unique-Token prefix; server i sends "<prefix>-<i>"
 	OutDir        string        // where sources and manifest.json are written
 	Seed          uint64
 }
@@ -88,7 +88,7 @@ func Run(ctx context.Context, cfg Config) (*Manifest, error) {
 			defer wg.Done()
 			// Stagger starts so servers don't all flush in lockstep.
 			time.Sleep(time.Duration(rand.Int64N(int64(cfg.Flush) + 1)))
-			man.Servers[i] = runServer(ctx, cfg, client, uint64(i)+cfg.Seed*1_000_003, &c)
+			man.Servers[i] = runServer(ctx, cfg, client, i, uint64(i)+cfg.Seed*1_000_003, &c)
 		}()
 	}
 
@@ -128,17 +128,21 @@ type server struct {
 	rng    *rand.Rand
 	c      *counters
 	token  string
+	unique string
 	steam  string
 	addr   string
 }
 
-func runServer(ctx context.Context, cfg Config, client *http.Client, seed uint64, c *counters) ManifestServer {
+func runServer(ctx context.Context, cfg Config, client *http.Client, index int, seed uint64, c *counters) ManifestServer {
 	rng := rand.New(rand.NewPCG(seed, uint64(time.Now().UnixNano())))
 	s := &server{
 		cfg: cfg, client: client, rng: rng, c: c,
 		token: fmt.Sprintf("%016x", rng.Uint64()),
-		steam: fmt.Sprintf("[A:1:%d:%d]", rng.IntN(1<<31), 10000+rng.IntN(50000)),
-		addr:  fmt.Sprintf("10.%d.%d.%d:27015", rng.IntN(256), rng.IntN(256), 1+rng.IntN(254)),
+		// Stable across runs, like a real server's logaddress_token_secret,
+		// while the instance token is new every run (every server boot).
+		unique: fmt.Sprintf("%s-%02d", cfg.UniqueToken, index+1),
+		steam:  fmt.Sprintf("[A:1:%d:%d]", rng.IntN(1<<31), 10000+rng.IntN(50000)),
+		addr:   fmt.Sprintf("10.%d.%d.%d:27015", rng.IntN(256), rng.IntN(256), 1+rng.IntN(254)),
 	}
 	out := ManifestServer{Token: s.token}
 	for i := range cfg.Matches {
@@ -209,7 +213,7 @@ func (s *server) send(ctx context.Context, m *Match, source []byte, sent int64) 
 	h := cs2.ChunkHeaders{
 		GameMap: m.Map, GameState: m.State, TeamCT: m.TeamCT, TeamT: m.TeamT,
 		ScoreCT: m.ScoreCT, ScoreT: m.ScoreT, BeginOffset: sent, EndOffset: end,
-		ServerAddr: s.addr, InstanceToken: s.token, UniqueToken: s.cfg.UniqueToken, SteamID: s.steam,
+		ServerAddr: s.addr, InstanceToken: s.token, UniqueToken: s.unique, SteamID: s.steam,
 		TickStart: m.Tick - 64, TickEnd: m.Tick, Timestamp: time.Now().Format(cs2.TimestampLayout),
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Target, bytes.NewReader(body))

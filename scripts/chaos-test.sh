@@ -23,7 +23,7 @@ for _ in $(seq 1 60); do curl -sf "localhost:${LB_PORT}/readyz" >/dev/null && br
 
 log "Resetting state"
 docker compose exec -T postgres psql -U cs2 -q -c \
-  "TRUNCATE servers, logs, chunks, receivers, receiver_cursors CASCADE" >/dev/null
+  "TRUNCATE servers, instances, logs, chunks, receivers, receiver_cursors, receiver_servers, receiver_logs CASCADE" >/dev/null
 curl -sf -XPOST localhost:9090/reset >/dev/null
 curl -sf -XPOST "localhost:${LB_PORT}/api/v1/receivers" \
   -d '{"name":"mock receiver","url":"http://mockreceiver:9090/ingest"}' >/dev/null

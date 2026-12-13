@@ -54,12 +54,22 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/logs", s.handleListLogs)
 	mux.HandleFunc("GET /api/v1/logs/{id}", s.handleGetLog)
+	mux.HandleFunc("PATCH /api/v1/logs/{id}", s.handleRenameLog)
 	mux.HandleFunc("GET /api/v1/logs/{id}/raw", s.handleRawLog)
-	mux.HandleFunc("GET /api/v1/servers/{token}/logs", s.handleServerLogs)
+	mux.HandleFunc("GET /api/v1/logs/{id}/receivers", s.handleLogReceivers)
+	mux.HandleFunc("GET /api/v1/instances/{token}/logs", s.handleInstanceLogs)
+	mux.HandleFunc("GET /api/v1/servers", s.handleListServers)
+	mux.HandleFunc("POST /api/v1/servers", s.handleCreateServer)
+	mux.HandleFunc("GET /api/v1/servers/{id}", s.handleGetServer)
+	mux.HandleFunc("PUT /api/v1/servers/{id}", s.handleRenameServer)
+	mux.HandleFunc("DELETE /api/v1/servers/{id}", s.handleDeleteServer)
+	mux.HandleFunc("GET /api/v1/servers/{id}/logs", s.handleServerLogs)
 	mux.HandleFunc("GET /api/v1/receivers", s.handleListReceivers)
 	mux.HandleFunc("POST /api/v1/receivers", s.handleCreateReceiver)
 	mux.HandleFunc("PUT /api/v1/receivers/{id}", s.handleUpdateReceiver)
 	mux.HandleFunc("DELETE /api/v1/receivers/{id}", s.handleDeleteReceiver)
+	mux.HandleFunc("PUT /api/v1/receivers/{id}/logs/{log}", s.handleAddLogToReceiver)
+	mux.HandleFunc("DELETE /api/v1/receivers/{id}/logs/{log}", s.handleRemoveLogFromReceiver)
 	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
 
 	mux.Handle("/", spaHandler(s.cfg.WebDir))
@@ -160,14 +170,154 @@ func (s *Server) handleRawLog(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleServerLogs(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleInstanceLogs(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	if !cs2.ValidToken(token) {
 		http.Error(w, "invalid token", http.StatusBadRequest)
 		return
 	}
-	logs, err := s.store.ServerLogs(r.Context(), token)
+	logs, err := s.store.InstanceLogs(r.Context(), token)
 	writeResult(w, logs, err)
+}
+
+// maxNameLen bounds names of games and servers.
+const maxNameLen = 100
+
+func readName(w http.ResponseWriter, r *http.Request, v *string) bool {
+	var in struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&in); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return false
+	}
+	*v = strings.TrimSpace(in.Name)
+	if len(*v) > maxNameLen {
+		http.Error(w, "name is too long", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleRenameLog(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var name string
+	if !readName(w, r, &name) {
+		return
+	}
+	l, err := s.store.RenameLog(r.Context(), id, name)
+	writeResult(w, l, err)
+}
+
+func (s *Server) handleLogReceivers(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.store.GetLog(r.Context(), id); err != nil {
+		writeResult(w, nil, err)
+		return
+	}
+	rs, err := s.store.LogReceivers(r.Context(), id)
+	writeResult(w, rs, err)
+}
+
+func (s *Server) handleListServers(w http.ResponseWriter, r *http.Request) {
+	servers, err := s.store.ListServers(r.Context())
+	writeResult(w, servers, err)
+}
+
+func (s *Server) handleGetServer(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	srv, err := s.store.GetServer(r.Context(), id)
+	writeResult(w, srv, err)
+}
+
+func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
+	var in store.ServerInput
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<12)).Decode(&in); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.UniqueToken = strings.TrimSpace(in.UniqueToken)
+	if in.UniqueToken == "" || len(in.UniqueToken) > 128 || len(in.Name) > maxNameLen {
+		http.Error(w, "unique_token (1-128 characters) is required, name at most 100", http.StatusBadRequest)
+		return
+	}
+	srv, err := s.store.CreateServer(r.Context(), in)
+	if errors.Is(err, store.ErrConflict) {
+		http.Error(w, "a server with this token already exists", http.StatusConflict)
+		return
+	}
+	writeResult(w, srv, err)
+}
+
+func (s *Server) handleRenameServer(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var name string
+	if !readName(w, r, &name) {
+		return
+	}
+	srv, err := s.store.RenameServer(r.Context(), id, name)
+	writeResult(w, srv, err)
+}
+
+func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	err := s.store.DeleteServer(r.Context(), id)
+	if errors.Is(err, store.ErrConflict) {
+		http.Error(w, "this server has sent logs, so it can't be deleted", http.StatusConflict)
+		return
+	}
+	writeResult(w, map[string]bool{"deleted": true}, err)
+}
+
+func (s *Server) handleServerLogs(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	logs, err := s.store.ServerLogs(r.Context(), id, 500)
+	writeResult(w, logs, err)
+}
+
+func (s *Server) handleAddLogToReceiver(w http.ResponseWriter, r *http.Request) {
+	id, logID, ok := receiverLogIDs(w, r)
+	if !ok {
+		return
+	}
+	writeResult(w, map[string]bool{"added": true}, s.store.AddLogToReceiver(r.Context(), id, logID))
+}
+
+func (s *Server) handleRemoveLogFromReceiver(w http.ResponseWriter, r *http.Request) {
+	id, logID, ok := receiverLogIDs(w, r)
+	if !ok {
+		return
+	}
+	writeResult(w, map[string]bool{"removed": true}, s.store.RemoveLogFromReceiver(r.Context(), id, logID))
+}
+
+func receiverLogIDs(w http.ResponseWriter, r *http.Request) (id, logID int64, ok bool) {
+	id, err1 := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	logID, err2 := strconv.ParseInt(r.PathValue("log"), 10, 64)
+	if err1 != nil || err2 != nil {
+		http.Error(w, "invalid id", http.StatusBadRequest)
+		return 0, 0, false
+	}
+	return id, logID, true
 }
 
 func (s *Server) handleListReceivers(w http.ResponseWriter, r *http.Request) {
@@ -233,6 +383,18 @@ func readReceiver(w http.ResponseWriter, r *http.Request) (store.ReceiverInput, 
 	}
 	if in.DelaySeconds < 0 || in.DelaySeconds > 24*3600 {
 		http.Error(w, "delay_seconds must be between 0 and 86400", http.StatusBadRequest)
+		return in, false
+	}
+	switch in.Mode {
+	case "":
+		in.Mode = store.ModeAll
+	case store.ModeAll, store.ModeServers, store.ModeManual:
+	default:
+		http.Error(w, "mode must be all, servers or manual", http.StatusBadRequest)
+		return in, false
+	}
+	if len(in.ServerIDs) > 10000 {
+		http.Error(w, "too many server_ids", http.StatusBadRequest)
 		return in, false
 	}
 	return in, true

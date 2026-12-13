@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS servers (
+CREATE TABLE servers (
     token        TEXT PRIMARY KEY,
     unique_token TEXT NOT NULL DEFAULT '',
     steam_id     TEXT NOT NULL DEFAULT '',
@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS servers (
     last_seen    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS logs (
+CREATE TABLE logs (
     id            BIGSERIAL PRIMARY KEY,
     server_token  TEXT NOT NULL REFERENCES servers(token),
     game_map      TEXT NOT NULL DEFAULT '',
@@ -24,10 +24,10 @@ CREATE TABLE IF NOT EXISTS logs (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_activity TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS logs_server_activity ON logs (server_token, last_activity DESC);
-CREATE INDEX IF NOT EXISTS logs_activity ON logs (last_activity DESC);
+CREATE INDEX logs_server_activity ON logs (server_token, last_activity DESC);
+CREATE INDEX logs_activity ON logs (last_activity DESC);
 
-CREATE TABLE IF NOT EXISTS chunks (
+CREATE TABLE chunks (
     log_id       BIGINT NOT NULL REFERENCES logs(id) ON DELETE CASCADE,
     begin_offset BIGINT NOT NULL,
     end_offset   BIGINT NOT NULL,
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     PRIMARY KEY (log_id, begin_offset)
 );
 
-CREATE TABLE IF NOT EXISTS receivers (
+CREATE TABLE receivers (
     id            BIGSERIAL PRIMARY KEY,
     name          TEXT NOT NULL,
     url           TEXT NOT NULL,
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS receivers (
 );
 
 -- How far each receiver has been sent each log.
-CREATE TABLE IF NOT EXISTS receiver_cursors (
+CREATE TABLE receiver_cursors (
     receiver_id BIGINT NOT NULL REFERENCES receivers(id) ON DELETE CASCADE,
     log_id      BIGINT NOT NULL REFERENCES logs(id) ON DELETE CASCADE,
     position    BIGINT NOT NULL,
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS receiver_cursors (
 );
 
 -- Single row: which instance currently runs the forwarders.
-CREATE TABLE IF NOT EXISTS cluster_state (
+CREATE TABLE cluster_state (
     id               INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     forwarder_leader TEXT NOT NULL DEFAULT '',
     leader_since     TIMESTAMPTZ,

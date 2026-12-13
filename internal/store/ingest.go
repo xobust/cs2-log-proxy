@@ -33,31 +33,21 @@ type IngestResult struct {
 // Ingest stores a chunk in a single transaction and returns only after commit,
 // so a successful return means the chunk is durable.
 //
-// Concurrency: the upsert on servers takes a row lock on the server's token
-// that is held until commit. Requests for the same CS2 server are therefore
-// serialised across all proxy instances, while different servers proceed in
-// parallel.
+// Concurrency: the first statement takes a row lock on the sending instance
+// (X-Server-Instance-Token) that is held until commit. Requests from the same
+// CS2 server process are therefore serialised across all proxy instances,
+// while different servers proceed in parallel.
 func (s *Store) Ingest(ctx context.Context, h cs2.ChunkHeaders, data []byte) (IngestResult, error) {
 	var res IngestResult
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		var now time.Time
-		err := tx.QueryRow(ctx, `
-			INSERT INTO servers (token, unique_token, steam_id, server_addr)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (token) DO UPDATE SET
-				unique_token = EXCLUDED.unique_token,
-				steam_id = EXCLUDED.steam_id,
-				server_addr = EXCLUDED.server_addr,
-				last_seen = now()
-			RETURNING now()`,
-			h.InstanceToken, h.UniqueToken, h.SteamID, h.ServerAddr).Scan(&now)
+		serverID, now, err := lockInstance(ctx, tx, h)
 		if err != nil {
-			return fmt.Errorf("lock server: %w", err)
+			return fmt.Errorf("lock instance: %w", err)
 		}
 
 		rows, err := tx.Query(ctx, `
 			SELECT id, game_map, last_offset, last_activity FROM logs
-			WHERE server_token = $1 ORDER BY last_activity DESC, id DESC LIMIT 5`, h.InstanceToken)
+			WHERE instance_token = $1 ORDER BY last_activity DESC, id DESC LIMIT 5`, h.InstanceToken)
 		if err != nil {
 			return err
 		}
@@ -84,9 +74,9 @@ func (s *Store) Ingest(ctx context.Context, h cs2.ChunkHeaders, data []byte) (In
 		case ingest.NewLog:
 			eventType = "log_created"
 			err = tx.QueryRow(ctx, `
-				INSERT INTO logs (server_token, game_map, started_at, start_offset, last_offset)
-				VALUES ($1, $2, $3, $4, $4) RETURNING id`,
-				h.InstanceToken, h.GameMap, h.Timestamp, d.Begin).Scan(&res.LogID)
+				INSERT INTO logs (instance_token, server_id, game_map, started_at, start_offset, last_offset)
+				VALUES ($1, $2, $3, $4, $5, $5) RETURNING id`,
+				h.InstanceToken, serverID, h.GameMap, h.Timestamp, d.Begin).Scan(&res.LogID)
 			if err != nil {
 				return fmt.Errorf("create log: %w", err)
 			}
@@ -108,7 +98,7 @@ func (s *Store) Ingest(ctx context.Context, h cs2.ChunkHeaders, data []byte) (In
 				last_offset = $2, gap_bytes = gap_bytes + $3, chunk_count = chunk_count + 1,
 				game_state = $4, team_ct = $5, team_t = $6, score_ct = $7, score_t = $8,
 				last_activity = now()
-			FROM servers s WHERE l.id = $1 AND s.token = l.server_token
+			FROM instances i, servers sv WHERE l.id = $1 AND i.token = l.instance_token AND sv.id = l.server_id
 			RETURNING `+summaryColumns,
 			res.LogID, end, d.Gap, h.GameState, h.TeamCT, h.TeamT, h.ScoreCT, h.ScoreT)
 		summary, err := scanSummary(row)
@@ -125,6 +115,46 @@ func (s *Store) Ingest(ctx context.Context, h cs2.ChunkHeaders, data []byte) (In
 		return err
 	})
 	return res, err
+}
+
+// ServerKey is the servers.unique_token an instance belongs to. Without an
+// X-Server-Unique-Token the instance is its own server.
+func ServerKey(h cs2.ChunkHeaders) string {
+	if h.UniqueToken != "" {
+		return h.UniqueToken
+	}
+	return "instance:" + h.InstanceToken
+}
+
+// lockInstance updates (or creates) the sending instance's row, locking it
+// until commit, and returns the server it belongs to.
+func lockInstance(ctx context.Context, tx pgx.Tx, h cs2.ChunkHeaders) (serverID int64, now time.Time, err error) {
+	err = tx.QueryRow(ctx, `
+		UPDATE instances SET steam_id = $2, server_addr = $3, last_seen = now()
+		WHERE token = $1 RETURNING server_id, now()`,
+		h.InstanceToken, h.SteamID, h.ServerAddr).Scan(&serverID, &now)
+	if err != pgx.ErrNoRows {
+		return serverID, now, err
+	}
+	// First chunk from this instance: find or auto-add its server. The
+	// servers row is only touched here, so instances that share a server
+	// don't serialise on it.
+	err = tx.QueryRow(ctx, `
+		INSERT INTO servers (unique_token) VALUES ($1)
+		ON CONFLICT (unique_token) DO UPDATE SET unique_token = EXCLUDED.unique_token
+		RETURNING id`, ServerKey(h)).Scan(&serverID)
+	if err != nil {
+		return 0, now, err
+	}
+	// A concurrent first chunk may have inserted the row; ON CONFLICT then
+	// waits for it and takes the lock.
+	err = tx.QueryRow(ctx, `
+		INSERT INTO instances (token, server_id, unique_token, steam_id, server_addr)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (token) DO UPDATE SET last_seen = now()
+		RETURNING server_id, now()`,
+		h.InstanceToken, serverID, h.UniqueToken, h.SteamID, h.ServerAddr).Scan(&serverID, &now)
+	return serverID, now, err
 }
 
 // readRange returns the stored bytes of a log in [from, to), stopping at the

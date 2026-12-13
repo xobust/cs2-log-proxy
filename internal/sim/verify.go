@@ -63,7 +63,7 @@ func verifyOnce(ctx context.Context, cfg VerifyConfig, dir string, man Manifest)
 		var stored []struct {
 			ID int64 `json:"id"`
 		}
-		if err := getJSON(ctx, client, cfg.Proxy+"/api/v1/servers/"+srv.Token+"/logs", &stored); err != nil {
+		if err := getJSON(ctx, client, cfg.Proxy+"/api/v1/instances/"+srv.Token+"/logs", &stored); err != nil {
 			rep.Problems = append(rep.Problems, fmt.Sprintf("%s: list logs: %v", srv.Token, err))
 			continue
 		}

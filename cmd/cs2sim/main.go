@@ -52,7 +52,7 @@ func run(ctx context.Context, args []string) {
 	fs.DurationVar(&c.Timeout, "timeout", 5*time.Second, "request timeout")
 	fs.Float64Var(&c.LostAck, "lost-ack", 0.02, "probability of treating a success as a failure")
 	fs.DurationVar(&c.DrainTimeout, "drain-timeout", 3*time.Minute, "how long to keep retrying a match's tail")
-	fs.StringVar(&c.UniqueToken, "unique-token", "sim-secret", "X-Server-Unique-Token to send")
+	fs.StringVar(&c.UniqueToken, "unique-token", "sim", "X-Server-Unique-Token prefix (server i sends <prefix>-<i>)")
 	fs.StringVar(&c.OutDir, "out", "sim-out", "output directory for sources and manifest")
 	fs.Uint64Var(&c.Seed, "seed", uint64(time.Now().UnixNano()), "random seed")
 	fs.Parse(args)
