@@ -1,39 +1,128 @@
-# CS2 log proxy (WIP)
+# CS2 log proxy (experiment)
 
-A Go + React application to receive CS2 log packages (logaddress_add_http) and store them in a file system.
-It also provides a management UI to view and manage the logs with real-time updates.
-Proxying logs to multiple receivers is planned.
+Receives Counter-Strike 2 HTTP logs (`logaddress_add_http`), stores them in
+Postgres, forwards them to any number of downstream receivers, and shows them
+live in a web UI.
 
-## Roadmap
+The point of the experiment: **any proxy instance can die at any moment
+without losing or duplicating a byte of any log.**
 
-- [x] Implement log receiving
-- [x] Implement robust chunk reconstruction
-- [ ] Implement robust log proxying
-- [ ] Add support for log delay
-- [ ] Implement log storage (S3 planned)
-- [ ] Implement management UI (React + Material-UI)
-- [ ] Run distributed on multiple machines
+## How it stays correct
 
-## Getting Started
-
-### Backend (Go)
-
-```sh
-cd cs2-log-manager
-go run main.go
+```
+ CS2 servers ──HTTP──▶ load balancer ──▶ proxy × N (stateless, same binary)
+                                              │
+                         Postgres: servers, logs, chunks, receiver cursors,
+                         forwarder leader lock, LISTEN/NOTIFY for live UI
 ```
 
-### Frontend (React)
+- **Ack after commit.** A chunk gets `200 OK` only after its transaction
+  commits. CS2 sends one chunk at a time and retries a failed send from the
+  same offset (with more data appended), so a dead instance only looks like a
+  failed request, and the retry lands on a healthy one.
+- **One writer per server.** Ingest upserts the server's row first. That row
+  lock is held until commit, so retries racing on different instances are
+  serialised by Postgres, not by in-memory locks.
+- **Retries are detected by content.** A chunk that overlaps stored data is
+  compared byte for byte. Matching bytes are a retry, so only the new tail is
+  stored. Different bytes mean a new log (for example a map change restarting
+  at offset 0). Rules: [`internal/ingest/decide.go`](internal/ingest/decide.go).
+- **Forwarding has a leader.** One instance holds a Postgres advisory lock and
+  runs forwarding. If it dies, Postgres drops the lock with the connection and
+  another instance takes over. Each (receiver, log) pair has a cursor that only
+  moves after the receiver answers 2xx, through a compare-and-set, so a stale
+  leader can't move it. A server's logs are forwarded one at a time, in order.
+- **Live UI across instances.** Ingest sends `NOTIFY` inside its transaction,
+  and every instance relays the events to its websocket clients.
+
+## Quick start
+
+Requires Docker, Go 1.25+ and Node 22+ (Go and Node only for local development).
 
 ```sh
-cd cs2-log-manager/web
-npm install
-npm start
+make up        # postgres, 2 proxies, Caddy LB on :8088, mock receiver on :9090
+open http://localhost:8088
+make sim       # send logs from 10 simulated CS2 servers
+make chaos     # the failover experiment (below)
+make down
 ```
 
-- Backend runs on `localhost:8081`
-- Frontend runs on `localhost:3000` (proxy to backend)
+Point a real CS2 server at it with
+`logaddress_add_http "http://<host>:8088/ingest"`.
 
-## Status
+### Failover experiment
 
-Work in progress. Contributions and feedback welcome!
+`make chaos` (or `scripts/chaos-test.sh [servers] [match-seconds] [matches]`)
+does the following:
+
+1. Starts the stack and registers the mock receiver, which fails 5% of
+   requests on purpose.
+2. Runs simulated CS2 servers through the round-robin load balancer. Like CS2,
+   they retry from the same offset and sometimes lose acks.
+3. Kills a random proxy every few seconds with SIGKILL or SIGTERM, and restarts it.
+4. Checks that every match the simulator sent is **byte-identical** in Postgres
+   and at the mock receiver.
+
+Example result: 20 servers × 2 matches, 10 kills, 34 failed requests,
+43 lost acks → `stored_ok=40 forwarded_ok=40 RESULT: PASS`.
+
+### Local development
+
+```sh
+make db                      # Postgres only
+make dev                     # proxy on :8081 with go run
+make web                     # Vite dev server on :5173, proxies /api and /ws to :8081
+make test                    # Go tests (-race, including Postgres integration tests) + web build
+go run ./cmd/cs2sim run -target http://localhost:8081/ingest -servers 5
+go run ./cmd/cs2sim verify -proxy http://localhost:8081
+```
+
+## Configuration (environment)
+
+| Variable | Default | |
+|---|---|---|
+| `DATABASE_URL` | `postgres://cs2:cs2@localhost:5432/cs2?sslmode=disable` | |
+| `LISTEN_ADDR` / `PORT` | `:8081` | `PORT` wins (Cloud Run) |
+| `INSTANCE_ID` | hostname | shown in the UI and logs |
+| `ALLOWED_UNIQUE_TOKENS` | empty: allow all | comma-separated `X-Server-Unique-Token` values |
+| `ALLOWED_ORIGINS` | same origin | extra websocket origins, `*` for any |
+| `MAX_CHUNK_BYTES` | `1048576` | |
+| `FORWARDING` | `true` | `false` to never run forwarders on this instance |
+| `WEB_DIR` | `web/dist` | built UI |
+
+## API
+
+| | |
+|---|---|
+| `POST /ingest` | CS2 log chunks (`/api/logs` also accepted) |
+| `GET /api/v1/logs`, `/api/v1/logs/{id}`, `/api/v1/logs/{id}/raw?from=` | logs |
+| `GET /api/v1/servers/{token}/logs` | a server's logs in order |
+| `GET/POST /api/v1/receivers`, `PUT/DELETE /api/v1/receivers/{id}` | receivers |
+| `GET /api/v1/stats` | counters and forwarder leader |
+| `GET /ws` | live events: subscribe to `logs` or `log:<id>` |
+| `GET /healthz`, `/readyz` | liveness and readiness (readiness fails while draining) |
+
+## Layout
+
+```
+cmd/proxy          the proxy
+cmd/cs2sim         CS2 server simulator + byte-for-byte verifier
+cmd/mockreceiver   downstream receiver that rebuilds logs and flags anomalies
+internal/ingest    pure chunk-placement rules (unit tested)
+internal/store     Postgres schema and queries (integration tested)
+internal/forward   leader election and forwarding workers
+internal/live      websocket hub fed by LISTEN/NOTIFY
+internal/api       HTTP handlers
+web/               React + Vite + Tailwind + shadcn/ui
+```
+
+## Known limits / next steps
+
+- The CS2 retry behaviour the simulator models (resend from the same offset
+  with more data) is inferred. Check it against a real server capture.
+- A receiver gets logs created after it was added, and only logs active in the
+  last 24 hours.
+- Every chunk is a Postgres transaction. That's fine for hundreds to low
+  thousands of servers. Past that, see the partitioned (Kafka) design in the plan.
+- Not built yet: auth for the UI and API, Prometheus metrics, retention, and a
+  simulator page in the UI.
